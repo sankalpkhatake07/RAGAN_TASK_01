@@ -1,0 +1,62 @@
+# RC-1 Phase 8: Prometheus scrape configuration (DEVOPS.md §5).
+#
+# Grounded in the real metrics this repository actually exports (`app/
+# core/metrics.py` mounts `GET /metrics` — `app.core.constants.
+# METRICS_ENDPOINT_PATH` — via `prometheus_client.generate_latest`, see
+# `app/main.py`): `http_requests_total`, `http_request_duration_seconds`
+# (per-request, all routes), `llm_gateway_request_duration_seconds`/
+# `llm_gateway_requests_total`/`llm_gateway_cache_total`/
+# `llm_gateway_tokens_total` (per-provider), `workflow_node_duration_
+# seconds`/`workflow_node_executions_total`/`workflow_executions_total`
+# (per-stage — this is the "per-stage latency histogram" the
+# ARCHITECTURE.md §19 Performance Budget's alerting depends on), and
+# `answer_generation_guardrail_decisions_total`. Celery/worker-side
+# metrics are not yet separately instrumented (Celery's own `--loglevel
+# info` output + the DLQ's own row count are the only current worker
+# observability surface) — documented as a gap, not fabricated here.
+#
+# This file is written for a self-hosted `prometheus.yml` include
+# (`scrape_configs:` fragment) or as the basis for a `PodMonitor`/
+# `ServiceMonitor` if the target cluster runs the Prometheus Operator —
+# either integration point is valid; DEVOPS.md §5 does not mandate one
+# over the other.
+
+scrape_configs:
+  - job_name: study-matrix-api
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - study-matrix-core
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+        regex: api
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+    metrics_path: /metrics
+    scrape_interval: 15s
+
+  - job_name: study-matrix-worker
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - study-matrix-core
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+        regex: worker
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+    # The worker process does not currently mount its own `/metrics`
+    # HTTP server (it has no HTTP server at all — a Celery prefork
+    # worker, not an ASGI app) — this job is a documented placeholder
+    # for when `celery_task_runner.py` gains a sidecar or a `prometheus
+    # -client` multiprocess exporter; scraping it today would 404.
+    metrics_path: /metrics
+    scrape_interval: 15s

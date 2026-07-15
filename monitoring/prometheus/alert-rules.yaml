@@ -1,0 +1,109 @@
+# RC-1 Phase 8: Alertmanager rules (DEVOPS.md §5).
+#
+# Every rule below references a metric that actually exists in this
+# repository today (`app/core/metrics.py`, `app/modules/*/
+# infrastructure/metrics.py`) — verified by grep against the real
+# `Counter`/`Histogram` definitions, not invented ad hoc. DEVOPS.md §5
+# names five alert categories; three are implementable now, two are
+# documented gaps (no corresponding metric exists yet) rather than
+# faked:
+#   - DLQ depth > 0: `app.modules.background_jobs` has no `metrics.py`
+#     — DLQ depth is only queryable via `GET /api/v1/admin/dlq`, not
+#     exported as a Prometheus gauge. Needs a small instrumentation
+#     addition (a `Gauge` updated on `RecordDeadLetterUseCase`/replay)
+#     before this alert can exist for real.
+#   - Provider health total-outage: `provider:health:{provider}`
+#     (DATABASE.md §10) is a Redis key, not a Prometheus metric —
+#     `llm_gateway_requests_total{outcome="failure"}` (below) is an
+#     honest proxy (all providers failing shows up as a 100%-failure
+#     rate across all `provider` label values), not the same signal.
+
+groups:
+  - name: study-matrix-performance-budget
+    rules:
+      # ARCHITECTURE.md §19: LLM generation must reach first
+      # token/majority-of-stream within 5.0s (text) — sustained
+      # breach over 5 minutes pages the owning team before the
+      # aggregate SRS.md §9 p95 SLO (10s/15s) is itself breached.
+      - alert: LLMGatewayLatencyBudgetBreach
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(llm_gateway_request_duration_seconds_bucket[5m])) by (le, provider)
+          ) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM Gateway p95 latency for {{ $labels.provider }} exceeds the 5.0s per-stage budget (ARCHITECTURE.md §19)"
+
+      - alert: WorkflowNodeLatencyBudgetBreach
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(workflow_node_duration_seconds_bucket[5m])) by (le, node_name)
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Workflow node {{ $labels.node_name }} p95 duration exceeds its 2.0s allocation (ARCHITECTURE.md §19)"
+
+      - alert: HTTPRequestLatencyHigh
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le, path)
+          ) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 HTTP latency for {{ $labels.path }} exceeds 2s over the last 10m"
+
+  - name: study-matrix-reliability
+    rules:
+      - alert: LLMGatewayHighFailureRate
+        expr: |
+          sum(rate(llm_gateway_requests_total{outcome="failure"}[5m])) by (provider)
+          /
+          sum(rate(llm_gateway_requests_total[5m])) by (provider)
+          > 0.5
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "LLM provider {{ $labels.provider }} failing >50% of requests over 5m — approaching the total-outage condition DEVOPS.md §5 calls for paging on"
+
+      - alert: WorkflowExecutionFailureRateHigh
+        expr: |
+          sum(rate(workflow_executions_total{status="failed"}[10m]))
+          /
+          sum(rate(workflow_executions_total[10m]))
+          > 0.1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "More than 10% of workflow executions failing over 10m"
+
+      - alert: GuardrailBlockRateSpike
+        expr: |
+          sum(rate(answer_generation_guardrail_decisions_total{decision="blocked"}[15m]))
+          /
+          sum(rate(answer_generation_guardrail_decisions_total[15m]))
+          > 0.2
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Guardrail block rate exceeds 20% over 15m — signals a possible prompt-injection wave, a broken retrieval index (ungrounded answers), or an overly strict guardrail regression; needs human triage either way"
+
+      - alert: HTTPServerErrorRateHigh
+        expr: |
+          sum(rate(http_requests_total{status_code=~"5.."}[5m]))
+          /
+          sum(rate(http_requests_total[5m]))
+          > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "5xx rate exceeds 5% over 5m"

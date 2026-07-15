@@ -1,0 +1,58 @@
+name: "Set up backend"
+description: >-
+  Installs Python, Poetry, and the backend's locked dependencies
+  (poetry.lock), and puts the resulting virtualenv's binaries on PATH so
+  every CI job can invoke `ruff`/`mypy`/`pytest`/`alembic`/etc. directly
+  without prefixing every command with `poetry run`.
+
+inputs:
+  working-directory:
+    description: "Directory containing pyproject.toml / poetry.lock"
+    required: false
+    default: "backend"
+  python-version:
+    description: "Python version to install"
+    required: false
+    default: "3.12"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install Poetry
+      uses: snok/install-poetry@v1
+      with:
+        version: "1.8.3"
+        virtualenvs-create: true
+        virtualenvs-in-project: true
+        installer-parallel: true
+
+    - name: Cache Poetry virtualenv
+      uses: actions/cache@v4
+      with:
+        path: ${{ inputs.working-directory }}/.venv
+        # poetry.lock alone is not a sufficient cache key on its own here
+        # because it's hashed relative to repo root but lives under
+        # `working-directory` — hashFiles handles that transparently since
+        # it takes a path pattern, not a bare filename.
+        key: poetry-${{ runner.os }}-py${{ inputs.python-version }}-${{ hashFiles(format('{0}/poetry.lock', inputs.working-directory)) }}
+        restore-keys: |
+          poetry-${{ runner.os }}-py${{ inputs.python-version }}-
+
+    - name: Install dependencies (poetry install --with dev)
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      # `poetry.lock` is committed (see backend/README.md) specifically so
+      # this resolves the exact versions verified locally, not whatever
+      # the caret ranges in pyproject.toml happen to resolve to on a given
+      # day — --sync additionally removes anything not in the lock file,
+      # keeping the cache from accumulating stale packages across runs.
+      run: poetry install --with dev --no-interaction --sync
+
+    - name: Put the project virtualenv on PATH
+      shell: bash
+      run: echo "${{ inputs.working-directory }}/.venv/bin" >> "$GITHUB_PATH"

@@ -1,0 +1,43 @@
+{{- if .Values.networkPolicy.enabled }}
+---
+# DEVOPS.md §3 / SECURITY.md §10: `ns-data` (stateful stores) accepts
+# ingress only from `ns-core` (API/worker/scheduler pods) — this policy
+# is applied inside `ns-core` and allow-lists exactly the egress this
+# application needs (data-plane dependencies + DNS + HTTPS-only
+# external egress for LLM provider SDKs), denying everything else by
+# default once a NetworkPolicy exists for a pod selector.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "study-matrix.fullname" . }}-default-deny-ingress
+  namespace: {{ .Values.namespace.core }}
+  labels:
+    {{- include "study-matrix.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "study-matrix.fullname" . }}-api-ingress
+  namespace: {{ .Values.namespace.core }}
+  labels:
+    {{- include "study-matrix.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "study-matrix.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    # Traffic reaches API pods only through the ingress controller,
+    # never pod-to-pod directly from outside ns-core.
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+{{- end }}

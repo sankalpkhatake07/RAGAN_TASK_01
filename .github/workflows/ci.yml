@@ -1,0 +1,249 @@
+name: CI
+
+# Pipeline order mirrors DEVOPS.md §1: lint -> type check -> unit tests ->
+# integration tests -> build -> (deploy is a separate, manually-triggered
+# workflow, per DEVOPS.md §1's note that production deploys are not an
+# automatic push-to-main step).
+#
+# Every job below was verified locally against this exact repo (using the
+# committed poetry.lock, not an ambient/unpinned install) before being
+# committed here.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
+
+jobs:
+  # ---------------------------------------------------------------------
+  # Ruff (lint)
+  # ---------------------------------------------------------------------
+  ruff-lint:
+    name: Ruff (lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-backend
+      - run: ruff check .
+
+  # ---------------------------------------------------------------------
+  # Black — this project's chosen formatter is `ruff format` (a
+  # black-compatible drop-in, see CODING_STANDARDS.md §1: "ruff format or
+  # black"), already wired into pyproject.toml with no separate `black`
+  # dependency. Running an actual second formatter (`black`) alongside
+  # `ruff format` risks the two disagreeing on edge cases and flapping CI.
+  # This job is named "Black" to match what was asked for; it enforces
+  # formatting via `ruff format --check`. Say the word if you want literal
+  # `black` installed instead/alongside — that's a one-line dependency
+  # addition, just not the default here.
+  # ---------------------------------------------------------------------
+  black-format:
+    name: Black (ruff format --check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-backend
+      - run: ruff format --check .
+
+  # ---------------------------------------------------------------------
+  # Mypy
+  # ---------------------------------------------------------------------
+  mypy:
+    name: Mypy (strict)
+    runs-on: ubuntu-latest
+    needs: [ruff-lint, black-format]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-backend
+      - run: mypy app/
+
+  # ---------------------------------------------------------------------
+  # Pytest (unit) + Coverage
+  # ---------------------------------------------------------------------
+  pytest-unit:
+    name: Pytest (unit)
+    runs-on: ubuntu-latest
+    needs: [mypy]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-backend
+      - name: Run unit tests with coverage instrumentation
+        run: |
+          pytest tests/unit -v \
+            --cov=app --cov-report=xml --cov-report=term-missing
+      - name: Upload coverage data
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-unit
+          path: |
+            backend/.coverage
+            backend/coverage.xml
+          retention-days: 7
+
+  coverage:
+    name: Coverage gate
+    runs-on: ubuntu-latest
+    needs: [pytest-unit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-backend
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage-unit
+          path: backend/
+      - name: Enforce 85% coverage on application + domain layers
+        # CODING_STANDARDS.md §24: 85% line coverage on `application` and
+        # `domain` per module — both the foundation's `app/domain` +
+        # `app/application` and every business module's own
+        # `app/modules/*/domain` + `app/modules/*/application` (Identity &
+        # Access as of Milestone 2). `app/api` and `app/infrastructure` are
+        # exercised by the integration-tests job instead
+        # (CODING_STANDARDS.md §8), not unit coverage, so they're
+        # correctly excluded from this gate rather than dragging the
+        # threshold down.
+        run: |
+          coverage report \
+            --include="app/domain/*,app/application/*,app/modules/*/domain/*,app/modules/*/application/*" \
+            --fail-under=85
+      - name: Full coverage report (informational)
+        run: coverage report
+
+  # ---------------------------------------------------------------------
+  # Integration Tests
+  # ---------------------------------------------------------------------
+  integration-tests:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    needs: [mypy]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-backend
+      # No `services:` block needed: tests/integration/conftest.py spins
+      # up its own Postgres/Redis/Qdrant via testcontainers against the
+      # runner's Docker daemon (available by default on ubuntu-latest),
+      # matching CODING_STANDARDS.md §8 ("real containerized deps, not
+      # mocked") exactly as it runs locally.
+      - name: Run integration tests
+        run: pytest tests/integration -v
+
+  # ---------------------------------------------------------------------
+  # Alembic Validation
+  # ---------------------------------------------------------------------
+  alembic-validation:
+    name: Alembic validation
+    runs-on: ubuntu-latest
+    needs: [mypy]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: alembic_check
+          POSTGRES_PASSWORD: alembic_check
+          POSTGRES_DB: alembic_check
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U alembic_check -d alembic_check"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgresql+asyncpg://alembic_check:alembic_check@localhost:5432/alembic_check
+      REDIS_URL: redis://localhost:6379/0
+      QDRANT_URL: http://localhost:6333
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-backend
+      - name: Load test JWT key pair into the environment
+        # Settings requires JWT_PRIVATE_KEY/JWT_PUBLIC_KEY (Milestone 2)
+        # even though this job never signs a token — Alembic's own env.py
+        # imports app.core.config, which validates at construction. Reuses
+        # the same committed, non-production test fixture keypair pytest
+        # loads via tests/conftest.py (never a real/production key).
+        run: |
+          {
+            echo "JWT_PRIVATE_KEY<<EOF"
+            cat tests/fixtures/test_private_key.pem
+            echo "EOF"
+            echo "JWT_PUBLIC_KEY<<EOF"
+            cat tests/fixtures/test_public_key.pem
+            echo "EOF"
+          } >> "$GITHUB_ENV"
+      - name: Apply every migration from empty (upgrade head)
+        run: alembic upgrade head
+      - name: Verify no undetected model changes (alembic check)
+        # Fails the build if an ORM model was added/changed without a
+        # matching migration — DATABASE.md §8's expand/contract discipline
+        # depends on this never silently drifting.
+        run: alembic check
+      - name: Verify downgrade path (head -> base)
+        # DATABASE.md §8 / CODING_STANDARDS.md §5: every migration must be
+        # reversible. A migration with no working downgrade() only fails
+        # here, not in production.
+        run: alembic downgrade base
+
+  # ---------------------------------------------------------------------
+  # OpenAPI Validation
+  # ---------------------------------------------------------------------
+  openapi-validation:
+    name: OpenAPI validation
+    runs-on: ubuntu-latest
+    needs: [mypy]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-backend
+      - name: Validate generated OpenAPI schema
+        # Builds the FastAPI app and validates app.openapi() against the
+        # OpenAPI spec (API_SPEC.md §17). No live DB/Redis/Qdrant needed —
+        # those only connect in the lifespan, not at app construction; see
+        # scripts/validate_openapi.py's docstring.
+        run: PYTHONPATH=. python scripts/validate_openapi.py
+
+  # ---------------------------------------------------------------------
+  # Docker Build
+  # ---------------------------------------------------------------------
+  docker-build:
+    name: Docker build
+    runs-on: ubuntu-latest
+    needs: [pytest-unit, integration-tests, alembic-validation, openapi-validation]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          push: false
+          tags: study-matrix-backend:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ---------------------------------------------------------------------
+  # Single required-status-check gate for branch protection
+  # ---------------------------------------------------------------------
+  ci-success:
+    name: CI success
+    runs-on: ubuntu-latest
+    needs:
+      - ruff-lint
+      - black-format
+      - mypy
+      - pytest-unit
+      - coverage
+      - integration-tests
+      - alembic-validation
+      - openapi-validation
+      - docker-build
+    if: always()
+    steps:
+      - name: Fail if any dependency failed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

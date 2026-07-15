@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "study-matrix.fullname" . }}-worker
+  namespace: {{ .Values.namespace.core }}
+  labels:
+    {{- include "study-matrix.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: {{ .Values.worker.rollingUpdate.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "study-matrix.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "study-matrix.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: {{ include "study-matrix.serviceAccountName" . }}
+      # Graceful shutdown: Celery's prefork worker finishes any
+      # in-flight task before exiting on SIGTERM; give it real room
+      # (RetryEngine's own bounded retry/backoff, plus one task's
+      # worst-case LLM generation time) before Kubernetes escalates to
+      # SIGKILL.
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # RC-1 Phase 4's live-verified command — `celery_app` (not
+          # `celery_task_runner`) registers zero tasks, a real,
+          # documented gap between that module's own docstring and its
+          # actual behavior (docs/LOCAL_RUNBOOK.md §9). Never invert
+          # this to `-A app.infrastructure.queue.celery_app`.
+          command:
+            - celery
+            - "-A"
+            - app.infrastructure.queue.celery_task_runner
+            - worker
+            - "--loglevel=info"
+            - "--concurrency={{ .Values.worker.concurrency }}"
+          envFrom:
+            - configMapRef:
+                name: {{ include "study-matrix.fullname" . }}-config
+            - secretRef:
+                name: {{ .Values.secretRefs.databaseCredentials }}
+            - secretRef:
+                name: {{ .Values.secretRefs.redisCredentials }}
+            - secretRef:
+                name: {{ .Values.secretRefs.celeryBroker }}
+            - secretRef:
+                name: {{ .Values.secretRefs.jwtKeys }}
+            - secretRef:
+                name: {{ .Values.secretRefs.llmProviderKeys }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false

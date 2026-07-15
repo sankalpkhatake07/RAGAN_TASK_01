@@ -1,0 +1,14 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "study-matrix.fullname" . }}-api
+  namespace: {{ .Values.namespace.core }}
+  labels:
+    {{- include "study-matrix.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.api.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "study-matrix.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api

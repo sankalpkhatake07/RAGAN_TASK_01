@@ -1,0 +1,35 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "study-matrix.fullname" . }}-api
+  namespace: {{ .Values.namespace.core }}
+  labels:
+    {{- include "study-matrix.labels" . | nindent 4 }}
+  annotations:
+    # ARCHITECTURE.md §7a/§19: SSE routes (`/api/v1/llm-gateway/
+    # generate/stream`) need buffering disabled and a read/send timeout
+    # above the p95 answer-generation budget — applied chart-wide here
+    # since this ingress serves the whole API and the non-SSE routes
+    # are unaffected by these settings.
+    {{- toYaml .Values.ingress.sseAnnotations | nindent 4 }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host }}
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "study-matrix.fullname" . }}-api
+                port:
+                  number: 80
+{{- end }}

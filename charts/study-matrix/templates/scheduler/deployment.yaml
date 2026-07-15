@@ -1,0 +1,63 @@
+{{- if .Values.scheduler.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "study-matrix.fullname" . }}-scheduler
+  namespace: {{ .Values.namespace.core }}
+  labels:
+    {{- include "study-matrix.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scheduler
+spec:
+  # Exactly one replica: Celery Beat is not designed to run more than
+  # one instance concurrently (duplicate dispatches of the same
+  # scheduled task otherwise) — this is an intentional, non-scaled
+  # singleton, not an oversight.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "study-matrix.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: scheduler
+  template:
+    metadata:
+      labels:
+        {{- include "study-matrix.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: scheduler
+    spec:
+      serviceAccountName: {{ include "study-matrix.serviceAccountName" . }}
+      containers:
+        - name: scheduler
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # `-A app.infrastructure.queue.celery_app` is correct here
+          # (unlike the worker) — Beat only reads the `beat_schedule`
+          # dict defined directly on `celery_app` and dispatches by
+          # task name, never importing the task function itself
+          # (docs/LOCAL_RUNBOOK.md §10, RC-1 Phase 4 verified).
+          command:
+            - celery
+            - "-A"
+            - app.infrastructure.queue.celery_app
+            - beat
+            - "--loglevel=info"
+          envFrom:
+            - configMapRef:
+                name: {{ include "study-matrix.fullname" . }}-config
+            - secretRef:
+                name: {{ .Values.secretRefs.databaseCredentials }}
+            - secretRef:
+                name: {{ .Values.secretRefs.redisCredentials }}
+            - secretRef:
+                name: {{ .Values.secretRefs.celeryBroker }}
+            - secretRef:
+                name: {{ .Values.secretRefs.jwtKeys }}
+            - secretRef:
+                name: {{ .Values.secretRefs.llmProviderKeys }}
+          resources:
+            {{- toYaml .Values.scheduler.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+{{- end }}

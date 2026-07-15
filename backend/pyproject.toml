@@ -1,0 +1,189 @@
+[tool.poetry]
+name = "study-matrix-backend"
+version = "0.1.0"
+description = "Study Matrix AI Doubt Solving Assistant — backend platform"
+authors = ["Study Matrix Engineering"]
+readme = "README.md"
+package-mode = false
+
+[tool.poetry.dependencies]
+python = "^3.12"
+fastapi = "^0.115.0"
+uvicorn = { extras = ["standard"], version = "^0.32.0" }
+pydantic = "^2.9.0"
+pydantic-settings = "^2.5.2"
+sqlalchemy = { extras = ["asyncio"], version = "^2.0.35" }
+asyncpg = "^0.29.0"
+alembic = "^1.13.3"
+redis = "^5.1.1"
+qdrant-client = "~1.11.3"
+structlog = "^24.4.0"
+# Floors set to the earliest release line whose `opentelemetry-instrumentation`
+# uses `importlib.metadata` instead of `pkg_resources` (removed from recent
+# `setuptools`) for its dependency checks — pinning to the older `^0.48b0`
+# line pulled in a version that hard-fails `ModuleNotFoundError: pkg_resources`
+# on any environment (including a fresh CI runner) without a `pkg_resources`-
+# capable `setuptools` preinstalled.
+opentelemetry-api = "^1.29.0"
+opentelemetry-sdk = "^1.29.0"
+opentelemetry-instrumentation-fastapi = "^0.50b0"
+opentelemetry-exporter-otlp-proto-grpc = "^1.29.0"
+prometheus-client = "^0.21.0"
+pyjwt = { extras = ["crypto"], version = "^2.9.0" }
+argon2-cffi = "^23.1.0"
+email-validator = "^2.2.0"
+python-multipart = "^0.0.32"
+aioboto3 = "^15.5.0"
+opencv-python-headless = "^5.0.0.93"
+pypdfium2 = "^5.11.0"
+pytesseract = "^0.3.13"
+# Milestone 8 — LangGraph AI Workflow Orchestration Engine. A core
+# dependency (not an optional/lazily-imported group like the OCR engines
+# or embedding providers below) since the workflow graph itself is this
+# milestone's actual deliverable, not a swappable adapter behind a port.
+langgraph = "^1.2.9"
+# Milestone 9 — Enterprise Multi-LLM Gateway. `OllamaLLMAdapter` is a
+# plain HTTP call (no provider SDK), so `httpx` moves here from the dev
+# group — it's now a real runtime dependency, not test-only.
+httpx = "^0.27.2"
+# Milestone 10 — Prompt Registry & Prompt Management Platform. The
+# template engine itself is this milestone's actual deliverable, not a
+# swappable adapter behind a port — a core dependency, not optional.
+jinja2 = "^3.1.6"
+# Milestone 13 — Production Readiness. Real Background Workers: Celery
+# (RabbitMQ broker, Redis result backend) as a second, real `QueuePort`
+# adapter alongside `BackgroundTasksQueueAdapter` — a core dependency
+# since running real background workers is this milestone's actual
+# deliverable, not an optional/lazily-imported extra.
+celery = "^5.6.3"
+
+[tool.poetry.group.ocr-engines.dependencies]
+# Optional, heavy ML backends (PaddlePaddle/PyTorch, multi-GB, GPU-oriented)
+# — not installed by default `poetry install`. `PaddleOCRAdapter`/
+# `EasyOCRAdapter` import these lazily inside their own constructors, not
+# at module load time, so the app runs correctly (Tesseract-only) without
+# this group installed; enable per-deployment via
+# `poetry install --with ocr-engines` plus `OCR_PADDLEOCR_ENABLED=true`/
+# `OCR_EASYOCR_ENABLED=true`. See `app/modules/ocr/README.md`.
+paddleocr = "^2.9.1"
+easyocr = "^1.7.2"
+
+[tool.poetry.group.embedding-providers.dependencies]
+# Optional named-provider SDKs — not installed by default `poetry install`.
+# `OpenAIEmbeddingAdapter`/`GeminiEmbeddingAdapter`/
+# `SentenceTransformersEmbeddingAdapter` import these lazily inside their
+# own methods, not at module load time, so the app runs correctly
+# (`HashingEmbeddingProvider`-only) without this group installed; enable
+# per-deployment via `poetry install --with embedding-providers` plus the
+# relevant `EMBEDDING_*` settings. `OllamaEmbeddingAdapter` needs no
+# extra dependency — it's a plain `httpx` HTTP call. See
+# `app/modules/embedding/README.md`.
+openai = "^1.54.0"
+google-generativeai = "^0.8.3"
+sentence-transformers = "^3.3.1"
+
+[tool.poetry.group.llm-providers.dependencies]
+# Optional named-provider SDKs for `app.modules.llm_gateway` — not
+# installed by default `poetry install`. `OpenAILLMAdapter`/
+# `AzureOpenAILLMAdapter` reuse the same `openai` package already listed
+# under `embedding-providers` (the SDK's `AzureOpenAI` client class
+# covers both; poetry allows the same package across multiple optional
+# groups). `AnthropicLLMAdapter`/`GeminiLLMAdapter` each import their SDK
+# lazily inside their own methods, not at module load time, so the app
+# runs correctly (gateway configured with zero providers reachable, the
+# same honest "every adapter unavailable" scenario OCR's engine chain
+# already established) without this group installed. `OllamaLLMAdapter`
+# needs no extra dependency beyond `httpx` (now a core dependency).
+openai = "^1.54.0"
+anthropic = "^0.39.0"
+google-generativeai = "^0.8.3"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.3.3"
+pytest-asyncio = "^0.24.0"
+pytest-cov = "^5.0.0"
+mypy = "^1.11.2"
+ruff = "^0.6.9"
+testcontainers = { extras = ["postgres", "redis"], version = "^4.8.1" }
+openapi-spec-validator = "^0.7.1"
+
+[tool.poetry.scripts]
+serve = "uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+exclude = ["tests/"]
+
+# `aioboto3`/`botocore` ship no type stubs or `py.typed` marker (a known,
+# accepted upstream gap, not a project oversight) — the one documented
+# external-SDK boundary this applies to (CODING_STANDARDS.md §10),
+# confined to the single adapter file that imports them.
+[[tool.mypy.overrides]]
+module = ["aioboto3", "aioboto3.*", "botocore.*"]
+ignore_missing_imports = true
+
+# `pytesseract` ships no stubs. `paddleocr`/`easyocr` are optional
+# (`ocr-engines` Poetry group, not installed by default) and imported
+# lazily inside their adapters — mypy must not fail the build for a
+# dependency that's legitimately absent in the default install.
+[[tool.mypy.overrides]]
+module = [
+    "pytesseract",
+    "pytesseract.*",
+    "paddleocr",
+    "paddleocr.*",
+    "easyocr",
+    "easyocr.*",
+    "pypdfium2",
+    "pypdfium2.*",
+]
+ignore_missing_imports = true
+
+# `openai`/`google.generativeai`/`sentence_transformers` are optional
+# (`embedding-providers` Poetry group, not installed by default) and
+# imported lazily inside their adapters, same rationale as the OCR-engine
+# group above.
+[[tool.mypy.overrides]]
+module = [
+    "openai",
+    "openai.*",
+    "google",
+    "google.*",
+    "sentence_transformers",
+    "sentence_transformers.*",
+    "anthropic",
+    "anthropic.*",
+    "celery",
+    "celery.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["app/main.py"]
+
+[tool.coverage.report]
+# Abstract method bodies (ports/interfaces) contain no executable logic —
+# they're excluded from coverage the same way `if TYPE_CHECKING:` blocks
+# are, per standard coverage.py practice, rather than counted as untested
+# business logic (CODING_STANDARDS.md §24).
+exclude_also = [
+    "@(abc\\.)?abstractmethod",
+]
